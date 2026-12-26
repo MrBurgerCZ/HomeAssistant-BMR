@@ -433,18 +433,20 @@ class Bmr:
                 _LOGGER.debug(f"Reported temperature changed from {result['target_temperature_raw']}/{target}"
                               f"to {override.temperature}.")
                 if override.stop_at is None or override.stop_at > datetime.now():
-                    # target_temperature should be set to the override's temperature
-                    # but the unit is very slow and sometimes changes offset before the target temperature which
-                    # messes things up. So we take our time...
-
-                    if target != override.temperature and \
-                       override.last_set < (datetime.now()-timedelta(seconds=TEMPERATURE_OVERRIDE_CHECK_DELAY)):
-                        override.last_set = datetime.now()  # no need to storeOverrides() with this minor change
-                        _LOGGER.debug(f"Override check shows that the target temperature for circuit {circuit_id} "
-                                      f"should be {override.temperature} instead of "
-                                      f"{result['target_temperature_raw']}/{target}")
-                        # we have everything we need to set the manual offset of the temperature
-                        await self.setManualTemp(circuit_id, override.temperature, result["scheduled_temperature"])
+                    # The override only holds the requested target in HA while the slow HC64 applies it.
+                    # Once the controller reports the target, or after the grace period elapses, drop the
+                    # override so changes made on the wall or BMR web UI are never overwritten.
+                    if target == override.temperature:
+                        _LOGGER.debug(f"Override for circuit {circuit_id} is now active on the controller ({target}), removing HA override.")
+                        del self.overrides[circuit_id]
+                        await self.storeOverrides()
+                    elif override.last_set < (datetime.now()-timedelta(seconds=TEMPERATURE_OVERRIDE_CHECK_DELAY)):
+                        _LOGGER.debug(f"Override for circuit {circuit_id} was changed or did not apply "
+                                      f"({result['target_temperature_raw']}/{target} != {override.temperature}), "
+                                      f"removing HA override.")
+                        result["target_temperature"] = target
+                        del self.overrides[circuit_id]
+                        await self.storeOverrides()
                 elif override.stop_at <= datetime.now():  # the override has expired
                     # the controller can take some time updating the offset,
                     # but we will already force it to report a zero offset (meaning we are back on scheduled temp)
